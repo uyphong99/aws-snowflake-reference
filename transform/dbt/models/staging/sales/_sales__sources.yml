@@ -1,0 +1,92 @@
+# =============================================================================
+# dbt sources: RAW landing of the Postgres `sales` schema (22 tables via DMS).
+# Freshness anchors on _loaded_at (Snowpipe COPY time) so a stuck DMS/Snowpipe lane
+# fails `dbt source freshness` before the 07:00 finance build runs.
+# =============================================================================
+
+version: 2
+
+sources:
+  - name: sales
+    description: "RAW landing of sales.* (DMS full-load-and-cdc -> Snowpipe)"
+    database: MOCHI_PROD
+    schema: RAW
+
+    freshness:
+      # WHY warn_after 2h / error_after 6h: ops freshness is p50 2m20s, so 2h is already
+      # very generous; 6h means the lane is genuinely broken and the daily build must stop.
+      warn_after: { count: 2, period: hour }
+      error_after: { count: 6, period: hour }
+
+    tables:
+      - name: SALES_ORDERS
+        description: "1:1 landing of sales.orders (DMS op flag I/U/D + _seq/_ingest_ts)"
+        loaded_at_field: _loaded_at
+        columns:
+          - name: order_id
+            description: "Natural order key (PK)"
+            tests: [not_null]
+          - name: customer_id
+            description: "FK -> dim_customers"
+            # PII meta tags consumed by Alation's dbt catalog ingestion.
+            meta:
+              alation:
+                pii: true
+                pii_type: "identifier"
+                classification: "restricted"
+          - name: store_id
+            description: "FK -> dim_stores"
+          - name: order_ts
+            description: "Business timestamp of the order"
+          - name: channel
+            description: "Sales channel (pos / app / kiosk)"
+          - name: status
+            description: "Order status"
+          - name: gross_amount
+            description: "Gross order amount (pre-discount)"
+          - name: discount_amount
+            description: "Order-level discount"
+          - name: net_amount
+            description: "Net revenue (gross - discounts)"
+          - name: currency
+            description: "ISO currency code"
+          - name: op
+            description: "DMS operation flag: I=insert, U=update, D=delete"
+            tests:
+              - accepted_values:
+                  values: ["I", "U", "D"]
+          - name: _ingest_ts
+            description: "DMS ingest timestamp (arrival into S3)"
+          - name: _loaded_at
+            description: "Snowpipe COPY timestamp (freshness anchor)"
+          - name: _seq
+            description: "Monotonic per-row sequence for dedup ordering"
+
+      - name: SALES_ORDER_ITEMS
+        description: "1:1 landing of sales.order_items (line items per order)"
+        loaded_at_field: _loaded_at
+        columns:
+          - name: order_item_id
+            description: "Natural line-item key (PK)"
+            tests: [not_null]
+          - name: order_id
+            description: "FK -> SALES_ORDERS"
+            tests:
+              - not_null
+              - relationships:
+                  to: source('sales', 'SALES_ORDERS')
+                  field: order_id
+          - name: product_id
+            description: "FK -> dim_products"
+          - name: quantity
+            description: "Units ordered"
+          - name: unit_price
+            description: "Unit price in order currency"
+          - name: op
+            description: "DMS operation flag: I/U/D"
+          - name: _ingest_ts
+            description: "DMS ingest timestamp"
+          - name: _loaded_at
+            description: "Snowpipe COPY timestamp"
+          - name: _seq
+            description: "Monotonic per-row sequence for dedup ordering"

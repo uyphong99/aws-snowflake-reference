@@ -1,0 +1,67 @@
+# =============================================================================
+# dbt project for the Mochi Data Platform (dbt Core 1.8+).
+# Models write to ANALYTICS (single schema, prefix-distinguished: stg_/int_/fct_/dim_/mart_);
+# snapshots (SCD2 dims) write to CURATED.
+# =============================================================================
+
+name: 'mochi_dbt'
+version: '1.0.0'
+config-version: 2
+
+# Profile 'mochi' (in profiles.yml) targets database MOCHI_PROD, schema ANALYTICS.
+# MWAA + CI pass --profiles-dir to locate profiles.yml (see mochi_batch_daily / dbt_slim_ci).
+profile: 'mochi'
+
+model-paths: ["models"]
+snapshot-paths: ["snapshots"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+log-path: "logs"
+
+vars:
+  # WHY 3: offline POS terminals backdate records when they reconnect; incremental models
+  # re-process a 3-day lookback window on _loaded_at so those late/backdated rows aren't
+  # missed by a naive `_loaded_at > max(_loaded_at)` filter.
+  incremental_lookback_days: 3
+
+models:
+  mochi_dbt:
+    staging:
+      +materialized: view
+      +tags: ["staging"]
+    intermediate:
+      +materialized: view
+      +tags: ["intermediate"]
+    marts:
+      +materialized: table
+      +tags: ["marts"]
+      finance:
+        # 'daily' is what mochi_batch_daily selects (dbt build --select tag:daily).
+        +tags: ["daily", "finance"]
+
+snapshots:
+  mochi_dbt:
+    # SCD2 dims land in CURATED (not ANALYTICS). NOTE: requires a generate_schema_name
+    # override so target_schema is used verbatim — the default macro would prefix it with
+    # the profile schema (ANALYTICS_CURATED).
+    +target_schema: "CURATED"
+    +strategy: check
+    +check_cols: all
+    +tags: ["scd2"]
+
+tests:
+  mochi_dbt:
+    # WHY store_failures: persist failing test rows so on-call can triage the exact bad
+    # rows instead of re-running ad-hoc SQL to find them.
+    +store_failures: true
+    # WHY severity=error (not warn): a finance mart must never ship a wrong number; a
+    # warn-level failure would let bad data flow silently into the 07:00 SLA.
+    +severity: error
+
+seeds:
+  mochi_dbt:
+    +schema: seeds

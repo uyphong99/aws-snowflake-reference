@@ -1,0 +1,78 @@
+# =============================================================================
+# dbt Slim CI — build only what changed on a PR, deferring unmodified upstream
+# references to the production manifest.json.
+# =============================================================================
+
+name: dbt Slim CI
+
+on:
+  pull_request:
+    paths:
+      - 'transform/dbt/**'
+
+concurrency:
+  group: dbt-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dbt-slim-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: transform/dbt
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dbt
+        run: pip install dbt-snowflake==1.8.*
+
+      - name: Configure dbt profile (key-pair auth)
+        env:
+          SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+          SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+          SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
+          SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.dbt
+          cat > ~/.dbt/profiles.yml <<EOF
+          mochi:
+            target: ci
+            outputs:
+              ci:
+                type: snowflake
+                account: ${SNOWFLAKE_ACCOUNT}
+                user: ${SNOWFLAKE_USER}
+                role: ${SNOWFLAKE_ROLE}
+                database: MOCHI_PROD
+                warehouse: TRANSFORM_XS
+                schema: ANALYTICS
+                private_key: ${SNOWFLAKE_PRIVATE_KEY}
+          EOF
+
+      - name: Download production manifest (for defer)
+        # The prod build workflow (on main) uploads target/manifest.json as an artifact.
+        uses: dawidd6/action-download-artifact@v3
+        with:
+          workflow: dbt-prod-build.yml
+          name: dbt-manifest
+          path: prod_artifacts
+
+      - name: dbt deps
+        run: dbt deps
+
+      - name: dbt build (slim CI)
+        run: |
+          # WHY state:modified+ --defer: build only nodes changed on this branch (and their
+          # downstream) and defer unmodified upstream refs to the prod manifest, so CI is
+          # fast but still runs the full test DAG for every changed node.
+          dbt build \
+            --select state:modified+ \
+            --defer \
+            --state ../prod_artifacts \
+            --profiles-dir ~/.dbt \
+            --target ci
