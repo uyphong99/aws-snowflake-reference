@@ -1,0 +1,95 @@
+# =============================================================================
+# Finance model docs, contracts, and data tests.
+# Custom generic tests referenced here live in tests/generic/ (e.g. volume_anomaly.sql).
+# =============================================================================
+
+version: 2
+
+models:
+  - name: fct_order_lines
+    description: |
+      Order-line fact. GRAIN: one row per order_item_id (latest CDC version), enriched
+      with order header attributes. Incremental merge on order_line_key.
+    columns:
+      - name: order_line_key
+        description: "Surrogate key = sha1(order_item_id); deterministic & stable"
+        tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: "FK -> order header"
+        tests:
+          - not_null
+      - name: order_date
+        description: "Business date of the order (clustering key)"
+        tests:
+          - not_null
+      - name: quantity
+        description: "Units ordered"
+        tests:
+          - not_null
+      - name: line_gross_amount
+        description: "quantity * unit_price"
+        tests:
+          - not_null
+
+  - name: mart_finance_revenue_daily
+    description: |
+      Finance daily revenue mart. GRAIN: one row per (order_date, channel).
+      Built by mochi_batch_daily (01:00); must be ready before 07:00 ICT.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: order_date
+        data_type: date
+        description: "Grain: business date"
+        constraints:
+          - type: not_null
+        tests:
+          - not_null
+      - name: channel
+        data_type: varchar
+        description: "Grain: sales channel (pos / app / kiosk)"
+        constraints:
+          - type: not_null
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["pos", "app", "kiosk"]
+              severity: error
+      - name: orders
+        data_type: number
+        description: "Distinct orders"
+        tests:
+          - not_null
+          # WHY severity=error (not warn): an anomalous order volume must fail the DAG,
+          # never ship a wrong revenue number to Finance.
+          - volume_anomaly:
+              window_days: 7
+              threshold_pct: 25
+              severity: error
+      - name: units
+        data_type: number
+        description: "Total units sold"
+        tests:
+          - not_null
+      - name: gross_revenue
+        data_type: number
+        description: "Sum of line gross amounts"
+        tests:
+          - not_null
+      - name: discounts
+        data_type: number
+        description: "Order-level discounts"
+        tests:
+          - not_null
+      - name: net_revenue
+        data_type: number
+        description: "Net revenue = gross - discounts"
+        tests:
+          - not_null
+          - volume_anomaly:
+              window_days: 7
+              threshold_pct: 25
+              severity: error
